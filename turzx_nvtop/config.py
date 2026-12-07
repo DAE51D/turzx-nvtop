@@ -14,6 +14,8 @@ DEFAULTS = {
         "rotation_smartcool": "",         # SmartCool only; empty = same as rotation (a cradle can flip one panel and not the other)
         "rotation": "0",  # 0 or 180 (landscape only): flip if the screen is upside down in your mounting
         "brightness": "70",  # percent
+        "verbose_retry": "no",             # log every reconnect attempt, not just changes
+        "frame_timeout_seconds": "15",       # abandon a frame that has not finished by now (a hung USB write)
         "settle_seconds": "2",  # wait after opening the port (a just-plugged panel may drop early data)
         "sync_on_start": "yes",  # flush zeros so a previously killed writer cannot wedge the panel
         "full_refresh_seconds": "600",  # repaint everything now and then to heal any glitch (0 = never)

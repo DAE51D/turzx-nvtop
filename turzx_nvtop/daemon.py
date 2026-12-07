@@ -165,7 +165,11 @@ def connect(cfg, stop):
             lcd = open_lcd(cfg)
             if cfg.b("display", "sync_on_start"):
                 lcd.sync()
-            lcd.set_orientation(cfg.orientation("smartcool" if isinstance(lcd, smartcool.SmartCool) else "turzx"))
+            lcd.set_orientation(
+                cfg.orientation(
+                    "smartcool" if isinstance(lcd, smartcool.SmartCool) else "turzx"
+                )
+            )
             lcd.set_brightness(cfg.i("display", "brightness"))
             lcd.screen_on()
             log(f"display ready on {lcd.path}")
@@ -173,10 +177,17 @@ def connect(cfg, stop):
                 cfg.f("display", "settle_seconds")
             )  # a freshly enumerated panel may drop early data
             return lcd
-        except LcdError as e:
+        except Exception as e:
+            # deliberately not just LcdError: a pyusb USBError, a bad config value or a port vanishing
+            # mid-open must keep the loop retrying rather than killing the service. On 2026-12-06 the panel
+            # sat on its built-in demo screen for 36 minutes after an unplug/replug because the reconnect
+            # path logged nothing and never retried.
             if str(e) != last_msg:
-                log(f"{e}")
+                log(f"{type(e).__name__}: {e}")
                 last_msg = str(e)
+            elif cfg is not None and cfg.b("display", "verbose_retry"):
+                # opt-in so a quiet unplugged screen stays quiet, but a stuck retry can be diagnosed
+                log(f"still waiting for the display ({type(e).__name__}: {e})")
             stop.wait(2)
     return None
 
@@ -315,13 +326,35 @@ def run(cfg):
             view = View(cfg, sample, hist, age, err)
             view.countdown = sched.countdown(t0)
             img = RENDERERS[name](view)
-            try:
-                disp.present(img)
-            except LcdError as e:
-                log(f"lost the display ({e}); reconnecting")
+            # A stuck USB bulk_write cannot be cancelled by a timeout in every libusb path, and while it
+            # is blocked it also holds the panel, so nothing else can drive it. Draw in a worker thread
+            # and abandon the attempt after ``frame_timeout_seconds``: the panel is then handed back to
+            # the reconnect path. Seen on 2026-12-06, where the daemon sat in bulk_write for minutes.
+            frame_timeout = cfg.f("display", "frame_timeout_seconds")
+            box = {}
+
+            def draw():
+                try:
+                    disp.present(img)
+                except BaseException as e:      # noqa: BLE001 - relayed to the caller below
+                    box["err"] = e
+
+            worker = threading.Thread(target=draw, daemon=True)
+            worker.start()
+            worker.join(frame_timeout)
+            if worker.is_alive():
+                log(f"frame did not finish in {frame_timeout:g}s; the panel is being reset and re-detected")
                 lcd.close()
                 lcd = None
                 continue
+            if "err" in box:
+                e = box["err"]
+                if isinstance(e, LcdError):
+                    log(f"lost the display ({e}); reconnecting")
+                    lcd.close()
+                    lcd = None
+                    continue
+                raise e
             took = time.monotonic() - t0
             if cfg.verbose:
                 log(

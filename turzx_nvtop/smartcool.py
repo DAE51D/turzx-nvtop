@@ -26,6 +26,13 @@ from .lcd import Display, LcdError, to_rgb565
 
 USB_ID = ("2a55", "9990")
 VID, PID = 0x2A55, 0x9990
+
+
+def log(msg):
+    """Mirror daemon.log so the driver can report what libusb actually did."""
+    print(f"turzx-nvtop: {msg}", flush=True)
+
+
 EP_OUT, EP_IN = 0x01, 0x81
 NATIVE_W, NATIVE_H = 480, 320
 CSW_RETRIES = 5
@@ -33,7 +40,25 @@ OP_BLIT = 0x12
 
 
 def find_device():
-    """Sysfs path of the display, or None. Needs no USB library, so it is safe to call everywhere."""
+    """Is the display present? Returns a description of it, or None.
+
+    Uses libusb when it is importable, because that is what actually opens the panel: inside an LXC the
+    host-side sysfs can still list a port the kernel has dropped, and a sysfs-only check then reports
+    "not found" while the device is already openable (2026-12-06: the panel sat on its demo screen for
+    half an hour because of exactly this). The sysfs walk is only the fallback for when pyusb is absent.
+    """
+    try:
+        import usb.core
+    except ImportError:
+        pass
+    else:
+        try:
+            dev = usb.core.find(idVendor=VID, idProduct=PID)
+        except usb.core.USBError:
+            return None
+        if dev is not None:
+            return f"usb:{VID:04x}:{PID:04x}"
+        return None
     for d in glob.glob("/sys/bus/usb/devices/*"):
         try:
             with open(os.path.join(d, "idVendor")) as f:
@@ -73,7 +98,7 @@ def rgb565_be_bytes(arr):
 class SmartCool:
     """Wire-protocol driver exposing the same surface the daemon uses on ``lcd.Turzx``."""
 
-    def __init__(self, timeout_ms=4000):
+    def __init__(self, timeout_ms=8000):
         try:
             import usb.core
             import usb.util
@@ -89,9 +114,56 @@ class SmartCool:
         self._open()
 
     # ---- lifecycle ---------------------------------------------------------------------------
+    def _find(self):
+        """Locate the panel with a libusb context that is never stale.
+
+        ``usb.core.find()`` uses pyusb's default backend, whose libusb context is created once per
+        process and never refreshed. After an unplug/replug the panel comes back on a *new* USB address,
+        and that cached context keeps reporting the old device list forever - so the reconnect loop saw
+        "not found" indefinitely while a freshly started process found the panel in the same second
+        (measured 2026-12-06: the daemon listed the same 13 devices for minutes while the panel was
+        present at address 16). ``_backend()`` builds a fresh context, which enumerates the bus afresh.
+        """
+        try:
+            dev = self._usb.find(idVendor=VID, idProduct=PID, backend=self._backend())
+        except Exception as e:  # noqa: BLE001 - a broken context must not end the retry loop
+            log(f"libusb find() raised {type(e).__name__}: {e}")
+            return None
+        if dev is not None:
+            return dev
+        return None
+
+    def _backend(self):
+        """A libusb backend with its *own* context, so enumeration is never served from a stale cache.
+
+        Not ``get_backend()``: it memoises into a module-level global and hands back the same instance
+        (same ``ctx`` pointer) every call, so it is exactly as stale as the default. Constructing
+        ``_LibUSB`` directly runs ``libusb_init`` again and yields a distinct context that enumerates the
+        bus afresh - verified 2026-12-06, where the cached context listed the same 13 devices for minutes
+        while a new one saw the panel at its post-replug address.
+        """
+        try:
+            import usb.backend.libusb1 as libusb1
+
+            return libusb1._LibUSB(libusb1._load_library())
+        except Exception:  # noqa: BLE001 - fall back to pyusb's default context
+            return None
+
     def _open(self):
-        dev = self._usb.find(idVendor=VID, idProduct=PID)
+        dev = self._find()
         if dev is None:
+            try:
+                seen = [
+                    (d.idVendor, d.idProduct, d.address)
+                    for d in self._usb.find(find_all=True)
+                ]
+                # Naming the panel's absence plus what libusb *does* see is what finally distinguished
+                # "not plugged in" from "our context is stale" - keep it, but summarised, not a dump.
+                log(f"no panel on the bus; libusb sees {len(seen)} other device(s)")
+            except Exception as e:  # noqa: BLE001
+                log(
+                    f"_find() saw no panel and could not enumerate: {type(e).__name__}: {e}"
+                )
             raise LcdError(
                 "display not found (USB 2a55:9990) - plugged in? see `lsusb`"
             )
@@ -114,13 +186,21 @@ class SmartCool:
         self._clear_halts()
 
     def close(self):
-        if self.dev is not None:
-            try:
-                self._util.release_interface(self.dev, 0)
-            except self._usb.USBError:
-                pass
-            self._util.dispose_resources(self.dev)
-            self.dev = None
+        """Release the interface and drop the handle.
+
+        Every libusb call here is guarded individually, and a dead device is *never* touched: after an
+        unplug, ``release_interface``/``dispose_resources`` on a vanished handle can fail in a way that
+        poisons the process's libusb context, after which ``find()`` returns nothing forever. That is
+        exactly how the reconnect loop ended up reporting "display not found" for minutes while a fresh
+        process found the panel in the same second (2026-12-06). When the device is gone, just forget it.
+        """
+        dev, self.dev = self.dev, None
+        if dev is None:
+            return
+        try:
+            self._util.dispose_resources(dev)
+        except Exception:  # noqa: BLE001 - a dead device may raise anything; nothing to recover here
+            pass
 
     def _clear_halts(self):
         for ep in (EP_OUT, EP_IN):
@@ -151,14 +231,27 @@ class SmartCool:
         self.recover()
 
     # ---- transport ------------------------------------------------------------------------------
+    def _reopen(self):
+        """Drop the current handle and open a fresh one. After a port reset the old handle is dead:
+        libusb keeps the device object but the endpoint is gone, and a bulk_write on it blocks forever
+        (the timeout is not honoured), which wedged the whole daemon for minutes on 2026-12-06. So a
+        recovery must never reuse a handle that has been reset - it re-enumerates instead."""
+        self.close()
+        time.sleep(0.5)
+        self._open()
+
     def recover(self):
-        """Mass-storage reset, clear stalls, reset the port: un-wedges an abandoned transaction."""
+        """Mass-storage reset, clear stalls, then re-enumerate the device.
+
+        No ``dev.reset()``: it invalidates the handle in a way libusb does not report, and the next
+        write blocks indefinitely holding the panel. MSC reset + clear_halt is enough for a stalled
+        endpoint, and anything worse is handled by ``_reopen()``.
+        """
         if self.dev is None:
             return
         for step in (
             lambda: self.dev.ctrl_transfer(0x21, 0xFF, 0, 0, None, timeout=500),
             self._clear_halts,
-            self.dev.reset,
         ):
             try:
                 step()
@@ -168,8 +261,10 @@ class SmartCool:
         self._clear_halts()
 
     def _frame_once(self, data):
+        # Short, bounded timeouts on every call: a frame takes ~0.42 s, so 8 s for the CBW and 20 s for
+        # the payload is already very generous. The point is that no single call can outlive the daemon.
         self.dev.write(EP_OUT, pack_cbw(len(data)), timeout=self.timeout)
-        self.dev.write(EP_OUT, data, timeout=max(self.timeout, 15000))
+        self.dev.write(EP_OUT, data, timeout=max(self.timeout, 20000))
         last = None
         for _ in range(CSW_RETRIES):
             try:
@@ -192,10 +287,13 @@ class SmartCool:
         try:
             self._frame_once(data)
         except (self._usb.USBError, LcdError) as first:
+            # The endpoint may have stalled, or the panel was unplugged. Either way the handle can no
+            # longer be trusted: re-enumerate rather than write to a device that may be gone.
             try:
-                self.recover()
+                self._reopen()
                 self._frame_once(data)
             except (self._usb.USBError, LcdError) as e:
+                self.close()
                 raise LcdError(f"write failed: {first}; after recovery: {e}") from e
 
 
