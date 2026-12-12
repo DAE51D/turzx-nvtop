@@ -11,22 +11,29 @@ DEFAULTS = {
     "display": {
         "backend": "auto",  # auto, turzx (1a86:5722 serial) or smartcool (2a55:9990 USB bulk)
         "port": "auto",  # Turzx only: auto, or a device path such as /dev/turzx-lcd
-        "rotation_smartcool": "",         # SmartCool only; empty = same as rotation (a cradle can flip one panel and not the other)
+        "rotation_smartcool": "",  # SmartCool only; empty = same as rotation (a cradle can flip one panel and not the other)
         "rotation": "0",  # 0 or 180 (landscape only): flip if the screen is upside down in your mounting
         "brightness": "70",  # percent
-        "verbose_retry": "no",             # log every reconnect attempt, not just changes
-        "frame_timeout_seconds": "15",       # abandon a frame that has not finished by now (a hung USB write)
+        "verbose_retry": "no",  # log every reconnect attempt, not just changes
+        "frame_timeout_seconds": "15",  # abandon a frame that has not finished by now (a hung USB write)
         "settle_seconds": "2",  # wait after opening the port (a just-plugged panel may drop early data)
         "sync_on_start": "yes",  # flush zeros so a previously killed writer cannot wedge the panel
         "full_refresh_seconds": "600",  # repaint everything now and then to heal any glitch (0 = never)
         "screen_off_on_exit": "yes",  # blank the panel when the service stops (shutdown); a lit idle panel burns in
+    },
+    "idle": {
+        "enabled": "yes",  # blank the panel while the GPU is quiet; wake it when work shows up
+        "below_pct": "5",  # GPU/NPU utilisation at or below this counts as quiet
+        "above_pct": "15",  # ... above this counts as working (wakes the panel at once)
+        "after_seconds": "120",  # quiet this long before blanking
+        "stale_seconds": "60",  # no sample for this long: hold what is shown (nvstats down)
     },
     "screens": {
         "order": "graph, gauges",  # any of: graph, gauges, llm
         "graph_seconds": "15",
         "gauges_seconds": "5",
         "llm_seconds": "5",
-        "countdown_bar": "yes",           # thin bar along the bottom edge that recedes (left to right) until the screen changes
+        "countdown_bar": "yes",  # thin bar along the bottom edge that recedes (left to right) until the screen changes
     },
     "graph": {
         "px_per_second": "2",  # horizontal scroll speed; 2 px/s = ~3.9 minutes of history

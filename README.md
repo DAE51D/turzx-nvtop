@@ -106,6 +106,18 @@ asleep or off, and left alone it would show one static image for hours, which bu
 If the panel loses USB power during sleep, nothing is needed: it comes back when the host does. A crash or `kill -9` of
 the daemon cannot blank the panel; `python3 -m turzx_nvtop off` does it by hand.
 
+**Idle blanking (on by default).** A box whose GPU sits quiet most of the day should not keep a panel lit for nobody.
+While the GPU (and NPU, where one exists) has been quiet for a while the panel goes dark; the first sample above the
+wake threshold brings it back. The decision uses utilisation only — CPU load does not count, and a model server sitting
+loaded-but-idle does not keep the panel lit either, which is the point. Hysteresis keeps a hovering card from flickering
+the panel: at or below `below_pct` (5) counts as quiet, above `above_pct` (15) counts as working, and the band in
+between holds the current state. After `after_seconds` (120) of continuous quiet it blanks; waking is immediate. While
+blank the daemon draws nothing and re-checks once a second, so it costs essentially nothing. If nvstats goes down (no
+sample for `stale_seconds`, 60) whatever is shown holds: a dark panel is the burn-in-safe resting state, and a lit
+`NO DATA` screen stays diagnosable. Wake latency is bounded by nvstats' own sample rate — while nvstats is in its idle
+trickle (10 s by default) the panel is back within ~10-15 s of work starting. Tune everything under `[idle]`, or set
+`enabled = no` to keep the panel lit always.
+
 ## Troubleshooting
 
 | Symptom | What to try |
@@ -116,6 +128,7 @@ the daemon cannot blank the panel; `python3 -m turzx_nvtop off` does it by hand.
 | `permission denied` on `/dev/turzx-lcd` | Re-plug after installing the rule. On a box with nobody logged in at the console, add the service user to `dialout` (or `uucp`). |
 | Garbled or shifted pixels | Run `python3 tests/hw_striptest.py` and see [docs/protocol](docs/protocol) (write framing). |
 | Display stays lit while the host sleeps | The sleep hook or the systemd drop-in is missing: run `./install.sh` again, then check `ls -l /usr/lib/systemd/system-sleep/turzx-nvtop` and `systemctl show systemd-suspend.service -p Environment` (should list `SYSTEMD_SLEEP_FREEZE_USER_SESSIONS=0` in user mode). The log says `going to sleep: blanking the display` when it fires. |
+| Panel goes blank while something is running | The idle decision keys off GPU (and NPU) utilisation only: CPU-only work, and a model server sitting loaded-but-idle, do not count. That is by design; set `[idle] enabled = no` to keep the panel lit regardless. |
 | Logs | `journalctl --user -u turzx-nvtop -f` (or without `--user` for a system install). |
 
 ## Configure

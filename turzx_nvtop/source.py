@@ -1,12 +1,13 @@
 """nvstats-service client: follows its Server-Sent-Events stream and keeps recent history for the graph."""
+
 import collections
 import json
 import threading
 import time
 import urllib.request
 
-SERIES = ("gpu", "gtt", "tmp", "pwr", "cpu")      # graph/legend order
-ALL_SERIES = SERIES + ("npu",)                    # npu is drawn only on hosts that report one
+SERIES = ("gpu", "gtt", "tmp", "pwr", "cpu")  # graph/legend order
+ALL_SERIES = SERIES + ("npu",)  # npu is drawn only on hosts that report one
 
 
 def _num(v, default=0.0):
@@ -19,11 +20,13 @@ class State:
     def __init__(self, limits, history_len):
         self.lock = threading.Lock()
         self.sample = None
-        self.last_rx = 0.0           # monotonic time of the last sample
+        self.last_rx = 0.0  # monotonic time of the last sample
         self.history = {k: collections.deque(maxlen=history_len) for k in ALL_SERIES}
-        self.limits = limits         # dict: power_max_w, temp_max_c
+        self.limits = limits  # dict: power_max_w, temp_max_c
         self.error = None
-        self.times = collections.deque(maxlen=history_len)   # monotonic arrival time of each history point
+        self.times = collections.deque(
+            maxlen=history_len
+        )  # monotonic arrival time of each history point
 
     def push(self, s, t=None):
         g = s.get("gpu") or {}
@@ -53,8 +56,24 @@ class State:
         with self.lock:
             age = time.monotonic() - self.last_rx if self.last_rx else None
             hist = {k: list(v) for k, v in self.history.items()}
-            hist["t"] = list(self.times)        # arrival times, same length as every series
+            hist["t"] = list(self.times)  # arrival times, same length as every series
             return self.sample, hist, age, self.error
+
+    def util_now(self):
+        """(busiest accelerator utilisation 0-100 or None, seconds since that
+        sample arrived or None): the idle policy's input, without copying history."""
+        with self.lock:
+            if not self.sample:
+                return None, None
+            age = time.monotonic() - self.last_rx if self.last_rx else None
+            readings = []
+            for src in (
+                (self.sample.get("gpu") or {}).get("util"),
+                (self.sample.get("npu") or {}).get("util"),
+            ):
+                if isinstance(src, (int, float)):
+                    readings.append(float(src))
+            return (max(readings) if readings else None), age
 
 
 def follow(url, token, state, stop):
@@ -73,7 +92,7 @@ def follow(url, token, state, stop):
                         return
                     line = raw.decode("utf-8", "replace").rstrip("\r\n")
                     if line.startswith(":"):
-                        continue                       # keep-alive comment
+                        continue  # keep-alive comment
                     if line == "":
                         if event == "sample" and data:
                             state.push(json.loads("\n".join(data)))
@@ -82,7 +101,7 @@ def follow(url, token, state, stop):
                         event = line[6:].strip()
                     elif line.startswith("data:"):
                         data.append(line[5:].lstrip())
-        except Exception as e:                         # network, JSON, HTTP error: retry
+        except Exception as e:  # network, JSON, HTTP error: retry
             with state.lock:
                 state.error = f"{type(e).__name__}: {e}"
             stop.wait(2.0)

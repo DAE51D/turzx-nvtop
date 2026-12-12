@@ -9,6 +9,7 @@ import time
 
 from . import __version__, smartcool
 from .config import Config
+from .idle import IdlePolicy
 from .lcd import Display, LcdError, Turzx, find_port
 from .render import RENDERERS, View
 from .source import State, follow
@@ -275,8 +276,17 @@ def run(cfg):
     )
     sched = Scheduler(cfg)
     full_every = cfg.f("display", "full_refresh_seconds")
+    idle_policy = None
+    if cfg.b("idle", "enabled"):
+        idle_policy = IdlePolicy(
+            cfg.f("idle", "below_pct"),
+            cfg.f("idle", "above_pct"),
+            cfg.f("idle", "after_seconds"),
+            cfg.f("idle", "stale_seconds"),
+        )
     lcd = None
     blanked = False
+    idle_off = False  # we believe the panel is currently blank
     try:
         while not stop.is_set():
             if gate.sleeping.is_set():
@@ -295,16 +305,23 @@ def run(cfg):
             if blanked:
                 blanked = False
                 gate.mark_blank(False)
-                log("woke up: restoring the display")
-                if lcd is not None:
-                    try:
-                        lcd.set_brightness(cfg.i("display", "brightness"))
-                        lcd.screen_on()
-                        disp.invalidate()  # the panel may have lost its picture; repaint everything
-                    except LcdError as e:
-                        log(f"lost the display ({e}); reconnecting")
-                        lcd.close()
-                        lcd = None
+                if idle_policy is not None and idle_policy.update(
+                    time.monotonic(), *state.util_now()
+                ):
+                    log("woke up: still idle, the display stays blank")
+                    idle_off = True
+                else:
+                    log("woke up: restoring the display")
+                    if lcd is not None:
+                        try:
+                            lcd.set_brightness(cfg.i("display", "brightness"))
+                            lcd.screen_on()
+                            disp.invalidate()  # the panel may have lost its picture; repaint everything
+                        except LcdError as e:
+                            log(f"lost the display ({e}); reconnecting")
+                            lcd.close()
+                            lcd = None
+                            idle_off = False
             if lcd is None:
                 lcd = connect(cfg, stop)
                 if lcd is None:
@@ -314,6 +331,32 @@ def run(cfg):
                 repaint_at = (
                     last_full + cfg.f("display", "settle_seconds") + 3.0
                 )  # one more full paint, see config
+                idle_off = (
+                    False  # a freshly connected panel is on: connect() turned it on
+                )
+            if idle_policy is not None:
+                want_idle = idle_policy.update(time.monotonic(), *state.util_now())
+                if want_idle != idle_off:
+                    try:
+                        if want_idle:
+                            log("idle: the GPU has been quiet; blanking the display")
+                            lcd.screen_off()
+                        else:
+                            log("activity: the GPU is working; the display is back on")
+                            lcd.set_brightness(cfg.i("display", "brightness"))
+                            lcd.screen_on()
+                            disp.invalidate()  # the pre-blank picture is minutes old
+                        idle_off = want_idle
+                    except LcdError as e:
+                        log(f"lost the display ({e}); reconnecting")
+                        lcd.close()
+                        lcd = None
+                        idle_off = False
+                        continue
+                if idle_off:
+                    wake.wait(1.0)  # blank: re-check once a second, draw nothing
+                    wake.clear()
+                    continue
             t0 = time.monotonic()
             name, switched = sched.current(t0)
             if repaint_at and t0 >= repaint_at:
@@ -336,14 +379,16 @@ def run(cfg):
             def draw():
                 try:
                     disp.present(img)
-                except BaseException as e:      # noqa: BLE001 - relayed to the caller below
+                except BaseException as e:  # noqa: BLE001 - relayed to the caller below
                     box["err"] = e
 
             worker = threading.Thread(target=draw, daemon=True)
             worker.start()
             worker.join(frame_timeout)
             if worker.is_alive():
-                log(f"frame did not finish in {frame_timeout:g}s; the panel is being reset and re-detected")
+                log(
+                    f"frame did not finish in {frame_timeout:g}s; the panel is being reset and re-detected"
+                )
                 lcd.close()
                 lcd = None
                 continue
