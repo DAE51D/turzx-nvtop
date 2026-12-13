@@ -27,9 +27,18 @@ It speaks the AX206 "dpf-ax" dialect: USB mass-storage bulk-only framing carryin
 
 ## Firmware quirks (verified on hardware)
 
-- **BLIT is the only usable command.** SETPROPERTY (brightness) and GETLCD are reported to wedge the
-  endpoint on this firmware family, so the driver never sends them: no brightness control, and "screen off"
-  is a black frame.
+- **SETPROPERTY and GETLCD work on bcdDevice 2.00.** An earlier note here (inherited from
+  sunzhengya/ax206-usb-display-macos) claimed they wedge the endpoint; that was a *different* SmartCool/QDtech
+  unit. On this unit (verified 2026-12-12) SETPROPERTY (op `0x01`, prop `0x01` = backlight brightness, value
+  0..7) and GETLCD (op `0x02`, returns 480x320 + status) both return CSW 0 cleanly. Op `0x11` is *not* a
+  framebuffer read here -- it returns a CSW, not pixels.
+- **The firmware runs an attract/demo screen when the backlight is at level 0.** With brightness=0 over a
+  black frame the panel goes dark, then within ~30-120 s the firmware repaints its own "SmartCool LCD for
+  AIDA64" demo, re-lights the backlight and resets its USB stack (the device briefly drops off the bus). A
+  BLIT keep-alive every 30 s does **not** stop it. A black frame with the backlight *on* holds the demo off
+  indefinitely. **Level 1 (the minimum non-zero level) is dark enough to read as off and does not trip the
+  demo**, so idle blanking uses brightness=1, not 0. (AIDA64's own admin confirms they cannot change this
+  firmware behaviour.)
 - **Whole frames only.** Partial-rectangle updates are documented to crash this firmware (SimHub disables
   them for it). A 480x320 frame (307,200 bytes) takes ~0.42 s, about 2.4 fps. The driver only sends a frame
   when the image changed.

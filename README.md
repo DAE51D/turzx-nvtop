@@ -29,7 +29,7 @@ Screens (rotating; order and durations configurable):
 | Panel | USB ID | Link | Speed |
 | --- | --- | --- | --- |
 | Turzx / Turing Smart Screen 3.5" rev A (320x480) | `1a86:5722` | USB serial (CDC-ACM) | ~150k px/s, partial updates, brightness control |
-| SmartCool / QTKeJi 3.5" (480x320) | `2a55:9990` | USB bulk via libusb (`apt install python3-usb`) | whole frames only, ~2.4 fps, no brightness control |
+| SmartCool / QTKeJi 3.5" (480x320) | `2a55:9990` | USB bulk via libusb (`apt install python3-usb`) | whole frames only, ~2.4 fps, brightness 0-7 |
 
 You can [find the Turzx](https://www.ebay.com/sch/i.html?_nkw=3.5%20Inch%20Type%E2%80%91C%20IPS%20Secondary%20Screen%20320*480%20USB&_sacat=0&_sop=15) on eBay for $20 or so.
 **Check the USB ID before buying:** many listings for "AIDA64 secondary screens" are the SmartCool, which shows a built-in
@@ -117,6 +117,11 @@ sample for `stale_seconds`, 60) whatever is shown holds: a dark panel is the bur
 `NO DATA` screen stays diagnosable. Wake latency is bounded by nvstats' own sample rate — while nvstats is in its idle
 trickle (10 s by default) the panel is back within ~10-15 s of work starting. Tune everything under `[idle]`, or set
 `enabled = no` to keep the panel lit always.
+
+On the SmartCool, "dark" means a black frame plus backlight level 1 (the minimum non-zero level), not level 0: the
+firmware runs its attract/demo screen whenever the backlight sits at absolute zero, and re-lights the panel to do it
+(see [docs/protocol/05-smartcool.md](docs/protocol/05-smartcool.md)). Level 1 is dark enough to read as off and does
+not trip the demo.
 
 ## Troubleshooting
 

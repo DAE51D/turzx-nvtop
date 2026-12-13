@@ -6,8 +6,13 @@ then a 13-byte CSW.  See docs/protocol/05-smartcool.md.
 
 Properties of this firmware that shape the code:
 
-* The only command that works is BLIT (CDB op 0x12).  SETPROPERTY (brightness) and GETLCD *time out and
-  wedge the endpoint*, so brightness is a no-op and screen-off is a black frame.
+* BLIT (CDB op 0x12) draws the panel; SETPROPERTY (op 0x01, prop 0x01 = backlight brightness 0..7) sets the
+  backlight; GETLCD (op 0x02) reports 480x320.  (An older note here claimed SETPROPERTY/GETLCD "wedge the
+  endpoint" -- that was a different SmartCool/QDtech unit, sunzhengya's; on bcdDevice 2.00 both work,
+  verified 2026-12-12.)
+* The firmware runs an attract/demo screen when the backlight sits at level 0: it reads "backlight off =
+  unused", repaints its own demo, re-lights the backlight and resets its USB stack.  Idle blanking therefore
+  uses level 1 (``BRIGHTNESS_OFF``), the minimum non-zero level -- dark, but the demo does not fire.
 * No partial updates (they crash it), so every update is a whole 480x320 frame (~0.4 s on USB 1.1).  Hence
   ``FullFrameDisplay`` rather than the band-diffing ``Display``: it only decides *whether* to send a frame.
 * Pixels are RGB565 **big-endian** (the Turzx is little-endian).
@@ -37,6 +42,15 @@ EP_OUT, EP_IN = 0x01, 0x81
 NATIVE_W, NATIVE_H = 480, 320
 CSW_RETRIES = 5
 OP_BLIT = 0x12
+OP_SETPROP = 0x01  # SETPROPERTY: prop 0x01 = backlight brightness, value 0..7
+PROP_BRIGHTNESS = 0x01
+BRIGHTNESS_MAX = 7
+# The firmware's attract/demo mode fires when the backlight is at *absolute zero* (level 0): it reads
+# "backlight off = nobody is using this" and repaints its own demo screen, re-lighting the backlight and
+# resetting its USB stack (measured 2026-12-12: brightness=0 -> demo within ~30-120 s even with a BLIT
+# every 30 s; brightness=1 over a black frame stays dark indefinitely). So the idle "off" uses level 1,
+# the minimum non-zero level -- visually dark, but it does not trip the attract mode.
+BRIGHTNESS_OFF = 1
 
 
 def find_device():
@@ -141,11 +155,19 @@ class SmartCool:
         ``_LibUSB`` directly runs ``libusb_init`` again and yields a distinct context that enumerates the
         bus afresh - verified 2026-12-06, where the cached context listed the same 13 devices for minutes
         while a new one saw the panel at its post-replug address.
+
+        ``_load_library()`` returns None when libusb cannot be located; handing that to ``_LibUSB`` makes
+        every call crash with ``'NoneType' object has no attribute 'libusb_get_device_list'`` (seen on
+        every daemon start on the LXC, 2026-12-12).  Check for None and fall back to pyusb's default
+        backend, which at least enumerates the bus (if from a possibly stale context).
         """
         try:
             import usb.backend.libusb1 as libusb1
 
-            return libusb1._LibUSB(libusb1._load_library())
+            lib = libusb1._load_library()
+            if lib is None:
+                return None
+            return libusb1._LibUSB(lib)
         except Exception:  # noqa: BLE001 - fall back to pyusb's default context
             return None
 
@@ -218,14 +240,35 @@ class SmartCool:
         self.orientation = orientation
 
     def set_brightness(self, percent):
-        pass  # SETPROPERTY wedges this firmware; the backlight is fixed
+        """Backlight level, 0..100 percent -> SETPROPERTY level 0..7.
+
+        Called by the daemon on wake/restore with the configured ``[display] brightness``.  The idle
+        "off" path does *not* go through here: ``screen_off()`` drives the backlight to ``BRIGHTNESS_OFF``
+        (level 1) itself, because level 0 trips the firmware's attract mode.
+        """
+        percent = max(0, min(100, percent))
+        level = int(round(percent * BRIGHTNESS_MAX / 100))
+        try:
+            self._setproperty(PROP_BRIGHTNESS, level)
+        except (self._usb.USBError, LcdError) as e:
+            log(f"brightness write failed (panel keeps its current level): {e}")
 
     def screen_on(self):
-        pass
+        pass  # brightness is handled by set_brightness(); there is no separate on-command
 
     def screen_off(self):
-        """No off command exists; show black so an idle panel does not burn in."""
+        """Dark-but-not-demo: a black frame plus the minimum *non-zero* backlight level.
+
+        A black frame alone leaves the backlight on (a dim glow).  Cutting it to level 0 looks truly off
+        but makes the firmware run its attract/demo screen within ~30-120 s and re-light the panel; a BLIT
+        keep-alive does not stop it.  Level 1 is dark enough to read as off and does not trip the demo, so
+        that is what idle blanking uses.
+        """
         self.draw_frame(bytes(NATIVE_W * NATIVE_H * 2))
+        try:
+            self._setproperty(PROP_BRIGHTNESS, BRIGHTNESS_OFF)
+        except (self._usb.USBError, LcdError) as e:
+            log(f"could not dim the backlight for idle (showing a black frame): {e}")
 
     def sync(self, *_):
         self.recover()
@@ -278,6 +321,41 @@ class SmartCool:
                 return
             last = LcdError(f"bad CSW {csw.hex()}")
         raise LcdError(f"no CSW from the display: {last}")
+
+    def _setproperty(self, prop, value):
+        """SETPROPERTY (CDB op 0x01): no data phase, just a CBW + CSW. Used for backlight brightness.
+
+        Verified working on bcdDevice 2.00 (2026-12-12): the inherited "SETPROPERTY wedges this
+        firmware" note came from a different unit (sunzhengya's SmartCool/QDtech) and does not apply
+        here.  A failure is non-fatal -- the panel keeps showing its current picture -- so callers do
+        not need to recover from a bad brightness write.
+        """
+        if self.dev is None:
+            raise LcdError("display is closed")
+        cdb = bytearray(16)
+        cdb[0] = 0xCD
+        cdb[5] = 0x06
+        cdb[6] = OP_SETPROP
+        struct.pack_into("<HH", cdb, 7, prop, value)
+        cbw = (
+            b"USBC"
+            + b"\xde\xad\xbe\xef"
+            + struct.pack("<I", 0)
+            + bytes([0, 0, 0x10])
+            + bytes(cdb)
+        )
+        self.dev.write(EP_OUT, cbw, timeout=self.timeout)
+        last = None
+        for _ in range(CSW_RETRIES):
+            try:
+                csw = bytes(self.dev.read(EP_IN, 13, timeout=2000))
+            except self._usb.USBError as e:
+                last = e
+                continue
+            if len(csw) >= 13 and csw[:4] == b"USBS":
+                return
+            last = LcdError(f"bad CSW {csw.hex()}")
+        raise LcdError(f"no CSW from SETPROPERTY: {last}")
 
     def draw_frame(self, data):
         """Send one whole 480x320 big-endian RGB565 frame; recover and retry once if the endpoint wedged."""

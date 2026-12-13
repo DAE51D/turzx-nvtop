@@ -22,6 +22,99 @@ class FakePanel:
         self.frames.append(data)
 
 
+class FakeUsb:
+    """Minimal stand-in for usb.core/usb.util so SmartCool can be exercised without hardware."""
+
+    class USBError(Exception):
+        pass
+
+    def __init__(self):
+        self.writes = []  # (endpoint, bytes)
+        self._csw = b"USBS" + bytes(8) + bytes([0])  # 13 bytes, status 0
+
+    def find(self, **kw):
+        return self
+
+    def write(self, ep, data, timeout=None):
+        self.writes.append((ep, bytes(data)))
+
+    def read(self, ep, size, timeout=None):
+        return self._csw[:size]
+
+    def is_kernel_driver_active(self, iface):
+        return False
+
+    def detach_kernel_driver(self, iface):
+        pass
+
+    def set_configuration(self):
+        pass
+
+    def clear_halt(self, ep):
+        pass
+
+
+class FakeUtil:
+    @staticmethod
+    def claim_interface(dev, iface):
+        pass
+
+    @staticmethod
+    def dispose_resources(dev):
+        pass
+
+
+class Brightness(unittest.TestCase):
+    def _panel(self):
+        usb = FakeUsb()
+        p = smartcool.SmartCool.__new__(smartcool.SmartCool)
+        p._usb, p._util = usb, FakeUtil
+        p.timeout = 1000
+        p.orientation = 2
+        p.dev = usb
+        p.path = "usb:2a55:9990"
+        return p, usb
+
+    def test_setproperty_cbw_shape(self):
+        p, usb = self._panel()
+        p._setproperty(smartcool.PROP_BRIGHTNESS, 5)
+        ep, data = usb.writes[-1]
+        self.assertEqual(ep, smartcool.EP_OUT)
+        self.assertEqual(len(data), 31)
+        self.assertEqual(data[:4], b"USBC")
+        self.assertEqual(data[8:12], (0).to_bytes(4, "little"))  # no data phase
+        # CDB: cd 00 00 00 00 06 01 | prop LE16 value LE16
+        self.assertEqual(
+            data[15:22], bytes([0xCD, 0, 0, 0, 0, 6, smartcool.OP_SETPROP])
+        )
+        self.assertEqual(data[22:24], (smartcool.PROP_BRIGHTNESS).to_bytes(2, "little"))
+        self.assertEqual(data[24:26], (5).to_bytes(2, "little"))
+
+    def test_set_brightness_maps_percent_to_level(self):
+        p, usb = self._panel()
+        p.set_brightness(100)
+        self.assertEqual(
+            usb.writes[-1][1][24:26], (smartcool.BRIGHTNESS_MAX).to_bytes(2, "little")
+        )
+        p.set_brightness(0)
+        self.assertEqual(usb.writes[-1][1][24:26], (0).to_bytes(2, "little"))
+        p.set_brightness(50)
+        self.assertEqual(
+            usb.writes[-1][1][24:26], (4).to_bytes(2, "little")
+        )  # round(50*7/100)=4 (banker's)
+
+    def test_screen_off_uses_min_nonzero_not_zero(self):
+        # The whole point: idle blanking must NOT send level 0 (that trips the firmware demo).
+        p, usb = self._panel()
+        p.screen_off()
+        # a black frame was drawn ...
+        self.assertTrue(any(d == bytes(480 * 320 * 2) for _, d in usb.writes))
+        # ... and the last SETPROPERTY is level BRIGHTNESS_OFF (1), never 0
+        level = int.from_bytes(usb.writes[-1][1][24:26], "little")
+        self.assertEqual(level, smartcool.BRIGHTNESS_OFF)
+        self.assertGreater(level, 0)
+
+
 class Protocol(unittest.TestCase):
     def test_cbw(self):
         cbw = smartcool.pack_cbw(480 * 320 * 2)
