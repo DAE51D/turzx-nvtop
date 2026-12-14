@@ -25,7 +25,7 @@ DEFAULTS = {
         "enabled": "yes",  # blank the panel while the GPU is quiet; wake it when work shows up
         "below_pct": "5",  # GPU/NPU utilisation at or below this counts as quiet
         "above_pct": "15",  # ... above this counts as working (wakes the panel at once)
-        "after_seconds": "120",  # quiet this long before blanking
+        "after_seconds": "600",  # quiet this long before blanking (10 min; a short gap between queries should not blank the panel)
         "stale_seconds": "60",  # no sample for this long: hold what is shown (nvstats down)
     },
     "screens": {

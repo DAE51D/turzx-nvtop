@@ -126,7 +126,7 @@ class IdleConfigTest(unittest.TestCase):
         self.assertTrue(cfg.b("idle", "enabled"))
         self.assertEqual(cfg.f("idle", "below_pct"), 5.0)
         self.assertEqual(cfg.f("idle", "above_pct"), 15.0)
-        self.assertEqual(cfg.f("idle", "after_seconds"), 120.0)
+        self.assertEqual(cfg.f("idle", "after_seconds"), 600.0)
         self.assertEqual(cfg.f("idle", "stale_seconds"), 60.0)
 
     def test_a_file_can_turn_idle_mode_off_and_tune_it(self):

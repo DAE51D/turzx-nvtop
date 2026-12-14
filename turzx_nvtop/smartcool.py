@@ -156,10 +156,11 @@ class SmartCool:
         bus afresh - verified 2026-12-06, where the cached context listed the same 13 devices for minutes
         while a new one saw the panel at its post-replug address.
 
-        ``_load_library()`` returns None when libusb cannot be located; handing that to ``_LibUSB`` makes
-        every call crash with ``'NoneType' object has no attribute 'libusb_get_device_list'`` (seen on
-        every daemon start on the LXC, 2026-12-12).  Check for None and fall back to pyusb's default
-        backend, which at least enumerates the bus (if from a possibly stale context).
+        But the fresh libusb1 context is not universally usable: on some pyusb builds ``_LibUSB(lib)``
+        constructs without raising yet ends up missing its ``_lib`` attribute, and the first ``find()``
+        on it then crashes with ``'NoneType' object has no attribute 'libusb_get_device_list'`` (seen on
+        every daemon start on the LXC, 2026-12-12/13).  So build the context, *verify* it can enumerate
+        the bus, and fall back to pyusb's default backend (which works) if it cannot.
         """
         try:
             import usb.backend.libusb1 as libusb1
@@ -167,7 +168,11 @@ class SmartCool:
             lib = libusb1._load_library()
             if lib is None:
                 return None
-            return libusb1._LibUSB(lib)
+            backend = libusb1._LibUSB(lib)
+            # Verify the context actually enumerates before trusting it: a broken one raises here
+            # (or yields a device list it cannot free) rather than silently poisoning every later find().
+            list(usb.core.find(find_all=True, backend=backend))
+            return backend
         except Exception:  # noqa: BLE001 - fall back to pyusb's default context
             return None
 

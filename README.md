@@ -111,7 +111,7 @@ While the GPU (and NPU, where one exists) has been quiet for a while the panel g
 wake threshold brings it back. The decision uses utilisation only — CPU load does not count, and a model server sitting
 loaded-but-idle does not keep the panel lit either, which is the point. Hysteresis keeps a hovering card from flickering
 the panel: at or below `below_pct` (5) counts as quiet, above `above_pct` (15) counts as working, and the band in
-between holds the current state. After `after_seconds` (120) of continuous quiet it blanks; waking is immediate. While
+between holds the current state. After `after_seconds` (600, i.e. 10 min) of continuous quiet it blanks; waking is immediate. While
 blank the daemon draws nothing and re-checks once a second, so it costs essentially nothing. If nvstats goes down (no
 sample for `stale_seconds`, 60) whatever is shown holds: a dark panel is the burn-in-safe resting state, and a lit
 `NO DATA` screen stays diagnosable. Wake latency is bounded by nvstats' own sample rate — while nvstats is in its idle
