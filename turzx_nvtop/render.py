@@ -26,6 +26,7 @@ COLORS = {  # identical to knvtop / onvtop / nvstats-service README (one palette
     "pwr": (0x3D, 0xDC, 0x84),  # #3ddc84
     "cpu": (0xFF, 0x8C, 0x42),  # #ff8c42
     "npu": (0xEC, 0x60, 0xA0),  # #ec60a0
+    "lemonade": (0xD8, 0xE3, 0x4B),  # #d8e34b
     "ram": (0x89, 0x92, 0x9C),  # #89929c
 }
 LABELS = {
@@ -355,15 +356,33 @@ ENGINE_COLORS = {
     "sglang": COLORS["pwr"],
     "tgi": COLORS["cpu"],
     "flm": COLORS["npu"],
+    "lemonade": COLORS["lemonade"],
+    # "other" (and every engine key not named here) draws in DIM, the grey
+    # generic fallback, so a future daemon's new engine needs no release.
+    "other": DIM,
 }
 
 
 def llm_rows(v):
     rows = []
     llm = v.sample.get("llm") or {}
-    for engine in ("llama", "ollama", "vllm", "sglang", "tgi", "flm"):
+    # Iterate every engine key the sample carries (plus any unknown key a
+    # future daemon adds) instead of a fixed list, so a new engine shows up
+    # instead of going missing; ollama_models is the loaded-model list and is
+    # handled below.
+    for engine in llm:
+        if engine == "ollama_models":
+            continue
         for p in llm.get(engine) or []:
-            name = p.get("alias") or p.get("model") or p.get("name") or engine
+            # Lemonade cards carry a backend name (loom, halogen, ...) instead
+            # of a model file, so it sits between model and process name.
+            name = (
+                p.get("alias")
+                or p.get("model")
+                or p.get("backend")
+                or p.get("name")
+                or engine
+            )
             name = os.path.basename(str(name))
             bits = []
             if p.get("port"):
