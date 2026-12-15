@@ -391,13 +391,16 @@ def tasks_of(sample):
 
 def llm_rows(v):
     """(engine, name, detail) rows: llm-category cards first in daemon order, then the
-    top-level ollama_models inventory, capped at the LCD's six rows."""
+    top-level ollama_models inventory, capped at the LCD's six rows.
+
+    Only ever called on a schema-2 sample (render_llm gates on the schema
+    first), so the card fields are parsed with the schema-2 contract."""
     rows = []
     for card in tasks_of(v.sample):
         task = card.get("task") or {}
         if task.get("category") != "llm":
             continue
-        name = os.path.basename(str(task.get("title") or ""))
+        name = str(task.get("title") or "")
         proc = card.get("process") or {}
         gpu = card.get("gpu") or {}
         flags = task.get("flags") or {}
@@ -439,7 +442,7 @@ def llm_screen_message(v):
         return "no data"
     if v.sample.get("schema") != 2:
         return "upgrade needed: update nvstats-service"
-    if not tasks_of(v.sample) and not v.sample.get("ollama_models"):
+    if not llm_rows(v):
         return "no LLM engines running"
     return None
 
@@ -448,9 +451,15 @@ def render_llm(v):
     img = Image.new("RGB", (480, 320), BG)
     d = ImageDraw.Draw(img)
     header(d, v, "running LLMs")
-    rows = llm_rows(v) if v.live else []
-    if not rows:
-        ctext(d, 240, 150, llm_screen_message(v) or "no data", font(16, True), DIM)
+    # Gate on the schema BEFORE building any rows: an unsupported schema must
+    # reach the upgrade notice without parsing card fields that don't exist.
+    # llm_screen_message owns that ordering (schema gate first, then rows).
+    msg = llm_screen_message(v)
+    rows = [] if msg else llm_rows(v)
+    if msg:
+        ctext(d, 240, 150, msg, font(16, True), DIM)
+        draw_countdown(d, v)
+        return img
     y = 34
     for engine, name, detail, card in rows:
         style = (card or {}).get("style") or {}

@@ -105,11 +105,13 @@ class LlmRows(unittest.TestCase):
             [r[1] for r in llm_rows(FakeView(sample))], ["llama.cpp [qwen4]"]
         )
 
-    def test_title_is_verbatim_except_basename_for_long_paths(self):
-        long_path = "/opt/models/some/deeply/nested/weights/Q4-NVFP4.basalt"
-        sample = llm_cards([card(1, long_path)])
+    def test_title_is_verbatim_no_basename(self):
+        # The daemon's title is the ENTIRE header; the client renders it
+        # verbatim (the drawing code clips it to fit the LCD). No basename.
+        title = "Other AI [/opt/models/deep/Q4-NVFP4.basalt]"
+        sample = llm_cards([card(1, title)])
         (engine, name, _) = llm_rows(FakeView(sample))[0][:3]
-        self.assertEqual(name, "Q4-NVFP4.basalt")
+        self.assertEqual(name, title)
         # the engine tag is still carried for the row's corner tag
         self.assertEqual(engine, "llama")
 
@@ -215,6 +217,15 @@ class ScreenMessage(unittest.TestCase):
         self.assertEqual(
             llm_screen_message(FakeView(llm_cards([]))), "no LLM engines running"
         )
+
+    def test_schema_2_with_only_gpu_tasks_says_no_llms(self):
+        # A live schema-2 sample with only non-LLM tasks (e.g. ComfyUI) has no
+        # displayable LLM rows; the notice must reflect the filtered result,
+        # not treat the nonempty tasks list as "has data".
+        sample = llm_cards(
+            [card(2, "comfyui", category="gpu", engine=None, color=None)]
+        )
+        self.assertEqual(llm_screen_message(FakeView(sample)), "no LLM engines running")
 
 
 class EngineColorsGone(unittest.TestCase):
