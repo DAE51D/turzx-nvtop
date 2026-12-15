@@ -26,7 +26,6 @@ COLORS = {  # identical to knvtop / onvtop / nvstats-service README (one palette
     "pwr": (0x3D, 0xDC, 0x84),  # #3ddc84
     "cpu": (0xFF, 0x8C, 0x42),  # #ff8c42
     "npu": (0xEC, 0x60, 0xA0),  # #ec60a0
-    "lemonade": (0xD8, 0xE3, 0x4B),  # #d8e34b
     "ram": (0x89, 0x92, 0x9C),  # #89929c
 }
 LABELS = {
