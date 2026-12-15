@@ -50,6 +50,15 @@ class LlmRows(unittest.TestCase):
             engines_names(llm_rows(FakeView(llm))), [("mystery-engine", "weird")]
         )
 
+    def test_other_bucket_sorts_after_named_engines_and_ollama_models(self):
+        llm = {
+            "other": [{"pid": 1, "model": "a.gguf"}],
+            "llama": [{"pid": 2, "alias": "m"}],
+            "ollama_models": [{"name": "qwen", "size": 2**30}],
+        }
+        engines = [e for e, _, _ in llm_rows(FakeView(llm))]
+        self.assertEqual(engines, ["llama", "ollama", "other"])
+
     def test_new_engine_keys_have_card_colors(self):
         self.assertEqual(ENGINE_COLORS["lemonade"], (0xD8, 0xE3, 0x4B))  # #d8e34b
         # "other" (and every unknown key) draws in DIM, the grey fallback.

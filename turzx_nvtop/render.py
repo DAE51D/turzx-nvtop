@@ -409,6 +409,10 @@ def llm_rows(v):
                     f"loaded  {size / 2**30:.1f} GiB" if size else "loaded",
                 )
             )
+    # The LCD shows only a handful of rows: the catch-all "other" bucket
+    # (false positives are accepted by design) must never crowd out a named
+    # engine or a loaded Ollama model, so it sorts last (stable otherwise).
+    rows.sort(key=lambda r: r[0] == "other")
     return rows
 
 

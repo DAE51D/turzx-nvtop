@@ -16,7 +16,7 @@ Screens (rotating; order and durations configurable):
 | --- | --- |
 | `graph`  | GPU / GTT / TMP / PWR / CPU history lines with live values, plus NPU on hosts that have one (default 15 s) |
 | `gauges` | six ring gauges: GPU, GTT, TMP, PWR, CPU, RAM; a seventh NPU gauge appears only on hosts with an NPU (default 5 s) |
-| `llm`    | running llama.cpp / Ollama / vLLM / SGLang / TGI / FastFlowLM engines, tagged GPU or NPU on hosts with an NPU (off by default: add it to `order` under `[screens]`) |
+| `llm`    | running llama.cpp / Ollama / vLLM / SGLang / TGI / FastFlowLM / Lemonade engines (plus a grey catch-all for anything else AI-looking), tagged GPU or NPU on hosts with an NPU (off by default: add it to `order` under `[screens]`) |
 
 **NPU (optional).** With an NPU the graph gets a pink NPU line and the gauges an NPU ring; an NPU that exists but can't be read shows N/A. On hosts without one nothing changes. This needs nvstats-service 1.1.0 or newer. The colors and order match knvtop and onvtop.
 
