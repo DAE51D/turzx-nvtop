@@ -65,32 +65,82 @@ def demo_state(cfg):
                     "ram_total": 92 * 2**30,
                     "load1": 1.2,
                 },
-                "llm": {
-                    "llama": [
-                        {
+                "schema": 2,
+                "tasks": [
+                    {
+                        "pid": 3111,
+                        "process": {
                             "name": "llama-server",
-                            "alias": "llama-3-8b-instruct",
-                            "port": "8082",
+                            "user": "aistack",
+                            "unit": "llama-router.service",
+                            "cmdline": "llama-server -m llama-3-8b-instruct --port 8082 --ctx-size 262144 --parallel 2",
                             "rss_kb": 3400000,
-                            "ctx": 262144,
-                            "parallel": 2,
+                            "threads": 16,
                             "cpu_pct": 12.0,
-                        }
-                    ],
-                    "ollama": [{"name": "ollama", "port": None, "rss_kb": 40000}],
-                    "ollama_models": [],
-                    "flm": [
-                        {
-                            "name": "flm-real",
-                            "model": "qwen3.5:9b",
-                            "port": "8001",
+                        },
+                        "gpu": {"pct": 34.0, "vram_kb": 6200000, "types": ["compute"]},
+                        "task": {
+                            "category": "llm",
+                            "engine": "llama",
+                            "title": "llama.cpp [llama-3-8b-instruct]",
+                            "model": "llama-3-8b-instruct",
+                            "backend": None,
+                            "port": "8082",
+                            "alias": None,
+                            "flags": {"ctx-size": "262144", "parallel": "2"},
+                        },
+                        "style": {"color": "#4d9fff"},
+                    },
+                    {
+                        "pid": 4242,
+                        "process": {
+                            "name": "flm",
+                            "user": "dae51d",
+                            "unit": None,
+                            "cmdline": "flm run qwen3.5:9b",
                             "rss_kb": 2350000,
-                            "ctx": "131072",
-                            "gpu_pct": 84.0,
+                            "threads": 4,
                             "cpu_pct": 5.0,
-                        }
-                    ],
-                },
+                        },
+                        "gpu": {"pct": 84.0, "vram_kb": None, "types": ["npu"]},
+                        "task": {
+                            "category": "llm",
+                            "engine": "flm",
+                            "title": "FastFlowLM [qwen3.5:9b]",
+                            "model": "qwen3.5:9b",
+                            "backend": None,
+                            "port": "8001",
+                            "alias": None,
+                            "flags": {},
+                        },
+                        "style": {"color": "#ec60a0"},
+                    },
+                    {
+                        "pid": 5150,
+                        "process": {
+                            "name": "comfyui",
+                            "user": "dae51d",
+                            "unit": None,
+                            "cmdline": "python main.py --listen",
+                            "rss_kb": 524288,
+                            "threads": 12,
+                            "cpu_pct": 8.0,
+                        },
+                        "gpu": {"pct": 88.0, "vram_kb": 8388608, "types": ["compute"]},
+                        "task": {
+                            "category": "gpu",
+                            "engine": None,
+                            "title": "comfyui",
+                            "model": None,
+                            "backend": None,
+                            "port": None,
+                            "alias": None,
+                            "flags": {},
+                        },
+                        "style": {"color": None},
+                    },
+                ],
+                "ollama_models": [],
             },
         )
     return st

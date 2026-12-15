@@ -347,58 +347,76 @@ def render_gauges(v):
     return img
 
 
-# ---- screen 3: running LLMs ----------------------------------------------------------------
-# same engine colors as knvtop / onvtop
-ENGINE_COLORS = {
-    "llama": COLORS["gpu"],
-    "ollama": COLORS["gtt"],
-    "vllm": COLORS["tmp"],
-    "sglang": COLORS["pwr"],
-    "tgi": COLORS["cpu"],
-    "flm": COLORS["npu"],
-    "lemonade": COLORS["lemonade"],
-    # "other" (and every engine key not named here) draws in DIM, the grey
-    # generic fallback, so a future daemon's new engine needs no release.
-    "other": DIM,
-}
+# ---- screen 3: running LLMs (schema 2 task cards) ----------------------------------------------
+# The daemon (nvstats-service >= 2.0) owns every decision: which processes are cards,
+# their category, their title, their color. This client holds zero classification or
+# title logic -- it filters by category, renders ``task.title`` (basename'd, a display
+# transform only) and adapts the daemon-pinned ``style.color`` hex to this LCD's
+# palette by luminance. New engines, flags or colors need no client change.
+
+# Dark daemon hexes would vanish on the panel, so a card color is lifted toward the
+# panel's own floor (the DIM palette) before drawing; bright hexes map to themselves.
+_LCD_FLOOR = 0.24
+
+
+def hex_to_lcd(hexstr):
+    """Parse a daemon-pinned ``#rrggbb``/``rgb`` hex and adapt it to the LCD palette.
+
+    The result is never darker than ~24% per channel (blending toward DIM, the
+    panel's grey, is what lifting looks like on this dark background), so a very
+    dark engine color still reads as its hue instead of disappearing into PANEL.
+    ``None`` or an unparseable string falls back to DIM, the generic grey."""
+    if not hexstr or not isinstance(hexstr, str):
+        return DIM
+    s = hexstr.strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6:
+        return DIM
+    try:
+        rgb = tuple(int(s[i : i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return DIM
+    lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255.0
+    if lum < _LCD_FLOOR:
+        k = (_LCD_FLOOR - lum) / _LCD_FLOOR
+        rgb = tuple(int(c + (d - c) * k) for c, d in zip(rgb, DIM))
+    return rgb
+
+
+def tasks_of(sample):
+    """The daemon's task cards, verbatim, in the daemon's order (llm first, vram desc)."""
+    t = sample.get("tasks")
+    return t if isinstance(t, list) else []
 
 
 def llm_rows(v):
+    """(engine, name, detail) rows: llm-category cards first in daemon order, then the
+    top-level ollama_models inventory, capped at the LCD's six rows."""
     rows = []
-    llm = v.sample.get("llm") or {}
-    # Iterate every engine key the sample carries (plus any unknown key a
-    # future daemon adds) instead of a fixed list, so a new engine shows up
-    # instead of going missing; ollama_models is the loaded-model list and is
-    # handled below.
-    for engine in llm:
-        if engine == "ollama_models":
+    for card in tasks_of(v.sample):
+        task = card.get("task") or {}
+        if task.get("category") != "llm":
             continue
-        for p in llm.get(engine) or []:
-            # Lemonade cards carry a backend name (loom, halogen, ...) instead
-            # of a model file, so it sits between model and process name.
-            name = (
-                p.get("alias")
-                or p.get("model")
-                or p.get("backend")
-                or p.get("name")
-                or engine
-            )
-            name = os.path.basename(str(name))
-            bits = []
-            if p.get("port"):
-                bits.append(f":{p['port']}")
-            if p.get("rss_kb"):
-                bits.append(f"RSS {p['rss_kb'] / 2**20:.1f} GiB")
-            if p.get("ctx"):
-                bits.append(f"ctx {p['ctx']}")
-            if p.get("parallel"):
-                bits.append(f"np {p['parallel']}")
-            if engine == "flm" and v.npu_ok and p.get("gpu_pct") is not None:
-                bits.append(f"npu {p['gpu_pct']:.0f}%")
-            if p.get("cpu_pct"):
-                bits.append(f"cpu {p['cpu_pct']:.0f}%")
-            rows.append((engine, name, "  ".join(bits)))
-    for m in llm.get("ollama_models") or []:
+        name = os.path.basename(str(task.get("title") or ""))
+        proc = card.get("process") or {}
+        gpu = card.get("gpu") or {}
+        flags = task.get("flags") or {}
+        bits = []
+        if task.get("port"):
+            bits.append(f":{task['port']}")
+        if proc.get("rss_kb"):
+            bits.append(f"RSS {proc['rss_kb'] / 2**20:.1f} GiB")
+        if flags.get("ctx-size"):
+            bits.append(f"ctx {flags['ctx-size']}")
+        if flags.get("parallel"):
+            bits.append(f"np {flags['parallel']}")
+        if "npu" in (gpu.get("types") or []) and gpu.get("pct") is not None:
+            bits.append(f"npu {gpu['pct']:.0f}%")
+        if proc.get("cpu_pct"):
+            bits.append(f"cpu {proc['cpu_pct']:.0f}%")
+        rows.append((task.get("engine") or "llm", name, "  ".join(bits), card))
+    for m in v.sample.get("ollama_models") or []:
         if isinstance(m, dict):
             name = m.get("name") or m.get("model") or "model"
             size = m.get("size_vram") or m.get("size")
@@ -407,13 +425,24 @@ def llm_rows(v):
                     "ollama",
                     name,
                     f"loaded  {size / 2**30:.1f} GiB" if size else "loaded",
+                    None,
                 )
             )
-    # The LCD shows only a handful of rows: the catch-all "other" bucket
-    # (false positives are accepted by design) must never crowd out a named
-    # engine or a loaded Ollama model, so it sorts last (stable otherwise).
-    rows.sort(key=lambda r: r[0] == "other")
-    return rows
+    return rows[:6]
+
+
+def llm_screen_message(v):
+    """The centred notice text when no rows are drawn, or None to draw the rows.
+
+    A sample that is not schema 2 gets an explicit upgrade notice instead of an
+    empty list, so an old/new daemon mismatch is visible rather than silent."""
+    if not v.live:
+        return "no data"
+    if v.sample.get("schema") != 2:
+        return "upgrade needed: update nvstats-service"
+    if not tasks_of(v.sample) and not v.sample.get("ollama_models"):
+        return "no LLM engines running"
+    return None
 
 
 def render_llm(v):
@@ -422,17 +451,11 @@ def render_llm(v):
     header(d, v, "running LLMs")
     rows = llm_rows(v) if v.live else []
     if not rows:
-        ctext(
-            d,
-            240,
-            150,
-            "no LLM engines running" if v.live else "no data",
-            font(16, True),
-            DIM,
-        )
+        ctext(d, 240, 150, llm_screen_message(v) or "no data", font(16, True), DIM)
     y = 34
-    for engine, name, detail in rows[:6]:
-        col = ENGINE_COLORS.get(engine, DIM)
+    for engine, name, detail, card in rows:
+        style = (card or {}).get("style") or {}
+        col = hex_to_lcd(style.get("color"))
         d.rounded_rectangle((8, y, 471, y + 40), radius=8, fill=PANEL)
         d.rounded_rectangle((8, y, 12, y + 40), radius=2, fill=col)
         d.text((22, y + 4), name[:34], font=font(15, True), fill=TEXT)
@@ -440,11 +463,11 @@ def render_llm(v):
         # only hosts with an NPU get a device tag, so GPU-only setups stay uncluttered
         tag = engine
         if v.has_npu:
-            tag = f"{engine} \u00b7 {'NPU' if engine == 'flm' else 'GPU'}"
+            gpu = ((card or {}).get("gpu") or {}) if card else {}
+            device = "NPU" if "npu" in (gpu.get("types") or []) else "GPU"
+            tag = f"{engine} \u00b7 {device}"
         rtext(d, 464, y + 6, tag, font(11, True), col)
         y += 45
-    if len(rows) > 6:
-        ctext(d, 240, 306, f"+{len(rows) - 6} more", font(10), DIM)
     draw_countdown(d, v)
     return img
 
