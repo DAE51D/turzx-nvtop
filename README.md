@@ -3,7 +3,7 @@
 GPU/system stats on the **Turzx 3.5" USB LCD** (USB `1a86:5722`, a.k.a. "Turing Smart Screen" 3.5" rev A),
 in the same style as [knvtop](https://github.com/DAE51D/knvtop) and [onvtop](https://github.com/DAE51D/openchamber-onvtop).
 It is a client of [nvstats-service](https://github.com/DAE51D/nvstats-service) and is otherwise self-contained:
-its own USB-serial driver, no third-party screen library, no pyserial.
+its own USB-serial driver, no third-party screen library, no pyserial. Requires nvstats-service ≥ 2.0.0 (schema 2).
 
 <p align="center">
   <img src="docs/nvtop-graph.jpg" width="49%" alt="graph screen: GPU, GTT, temperature, power and CPU history">
